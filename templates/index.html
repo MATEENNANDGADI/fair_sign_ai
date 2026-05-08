@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fair-Sign Gen AI</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom Toggle Switch CSS */
+        .toggle-checkbox:checked {
+            right: 0;
+            border-color: #68D391;
+        }
+        .toggle-checkbox:checked + .toggle-label {
+            background-color: #68D391;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 h-screen font-sans">
+
+    <header class="bg-gray-900 text-white p-4 shadow-md flex justify-between items-center">
+        <h1 class="text-2xl font-bold">Fair-Sign AI <span class="text-sm font-normal text-gray-400">| Universal Legal Auditor</span></h1>
+        
+        <div class="flex items-center space-x-3">
+            <span class="text-sm" id="citizen-label">Citizen Mode 🛡️</span>
+            <div class="relative inline-block w-12 mr-2 align-middle select-none transition duration-200 ease-in">
+                <input type="checkbox" name="toggle" id="tone-toggle" class="toggle-checkbox absolute block w-6 h-6 rounded-full bg-white border-4 appearance-none cursor-pointer transition-transform duration-200 ease-in-out z-10"/>
+                <label for="tone-toggle" class="toggle-label block overflow-hidden h-6 rounded-full bg-gray-300 cursor-pointer"></label>
+            </div>
+            <span class="text-sm text-gray-400" id="counsel-label">Counsel Mode ⚖️</span>
+        </div>
+    </header>
+
+    <div class="flex h-[calc(100vh-72px)]">
+        
+        <div class="w-1/3 bg-white border-r border-gray-200 p-6 flex flex-col">
+            <h2 class="text-lg font-semibold mb-4">Upload Document</h2>
+            <div class="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center hover:bg-gray-50 transition">
+                <input type="file" id="file-upload" class="hidden" accept=".pdf">
+                <label for="file-upload" class="cursor-pointer text-blue-600 font-medium">Click to upload a PDF Contract</label>
+                <p class="text-xs text-gray-500 mt-2" id="file-name">No file selected</p>
+            </div>
+            <button id="scan-btn" class="mt-4 w-full bg-gray-900 text-white py-2 rounded-lg font-medium hover:bg-gray-800 disabled:opacity-50">Start AI Audit</button>
+            
+            <div id="loading-spinner" class="hidden mt-6 text-center text-gray-600 text-sm">
+                <p>🤖 Cooking prompt... querying ChromaDB...</p>
+                <p>Analyzing chunks with Qwen 2.5 (This may take a minute)...</p>
+            </div>
+        </div>
+
+        <div class="w-2/3 bg-gray-50 p-6 overflow-y-auto">
+            <h2 class="text-lg font-semibold mb-4 text-gray-800">Audit Findings</h2>
+            <div id="results-container" class="space-y-4">
+                <p class="text-gray-500 italic">Upload a document to begin the scan.</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentResults = [];
+        let isCounselMode = false;
+
+        // UI Elements
+        const fileInput = document.getElementById('file-upload');
+        const fileNameDisplay = document.getElementById('file-name');
+        const scanBtn = document.getElementById('scan-btn');
+        const toggle = document.getElementById('tone-toggle');
+        const resultsContainer = document.getElementById('results-container');
+        const loadingSpinner = document.getElementById('loading-spinner');
+
+        // --- Upgraded File Selection & Drag-and-Drop ---
+const dropZone = document.querySelector('.border-dashed');
+
+// 1. Handle normal Click Uploads
+fileInput.addEventListener('change', (e) => {
+    if(e.target.files.length > 0) {
+        fileNameDisplay.textContent = "📄 " + e.target.files[0].name;
+        fileNameDisplay.classList.replace('text-gray-500', 'text-green-600');
+        fileNameDisplay.classList.add('font-bold');
+    }
+});
+
+// 2. Handle Drag Over (Make it highlight blue)
+dropZone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropZone.classList.add('bg-blue-50', 'border-blue-400');
+});
+
+// 3. Handle Drag Leave (Remove highlight)
+dropZone.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    dropZone.classList.remove('bg-blue-50', 'border-blue-400');
+});
+
+// 4. Handle the actual Drop
+dropZone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropZone.classList.remove('bg-blue-50', 'border-blue-400');
+    
+    if (e.dataTransfer.files.length > 0) {
+        // Manually assign the dropped file to the hidden HTML input
+        fileInput.files = e.dataTransfer.files;
+        // Update the UI text
+        fileNameDisplay.textContent = "📄 " + e.dataTransfer.files[0].name;
+        fileNameDisplay.classList.replace('text-gray-500', 'text-green-600');
+        fileNameDisplay.classList.add('font-bold');
+    }
+});
+
+        // Toggle Listener
+        toggle.addEventListener('change', (e) => {
+            isCounselMode = e.target.checked;
+            document.getElementById('citizen-label').classList.toggle('text-gray-400');
+            document.getElementById('counsel-label').classList.toggle('text-gray-400');
+            renderResults(); // Re-render instantly without reloading!
+        });
+
+        // Start Scan
+        scanBtn.addEventListener('click', async () => {
+            const file = fileInput.files[0];
+            if (!file) return alert("Please select a PDF first.");
+
+            const formData = new FormData();
+            formData.append("file", file);
+
+            // UI Loading state
+            scanBtn.disabled = true;
+            loadingSpinner.classList.remove('hidden');
+            resultsContainer.innerHTML = '';
+
+            try {
+                // Send to Flask API
+                const response = await fetch('/audit', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                const data = await response.json();
+                
+                if (data.status === "success") {
+                    currentResults = data.findings;
+                    renderResults();
+                } else {
+                    resultsContainer.innerHTML = `<p class="text-red-500">Error: ${data.error}</p>`;
+                }
+            } catch (error) {
+                resultsContainer.innerHTML = `<p class="text-red-500">Server communication failed.</p>`;
+            } finally {
+                scanBtn.disabled = false;
+                loadingSpinner.classList.add('hidden');
+            }
+        });
+
+        // Render Logic
+        function renderResults() {
+            resultsContainer.innerHTML = '';
+            
+            if (currentResults.length === 0) {
+                resultsContainer.innerHTML = `<p class="text-green-600 font-medium">✅ No predatory clauses found in the scanned chunks.</p>`;
+                return;
+            }
+
+            currentResults.forEach((finding, index) => {
+                // Pick the right explanation based on the toggle
+                const explanation = isCounselMode ? finding.counsel_mode : finding.citizen_mode;
+                
+                // Color code severity
+                const severityColor = finding.severity.toLowerCase() === 'high' ? 'bg-red-100 border-red-500 text-red-800' : 'bg-yellow-100 border-yellow-500 text-yellow-800';
+
+                const cardHTML = `
+                    <div class="border-l-4 p-4 rounded shadow-sm ${severityColor} bg-white">
+                        <div class="flex justify-between items-start mb-2">
+                            <span class="font-bold text-sm uppercase tracking-wide">Severity: ${finding.severity}</span>
+                        </div>
+                        <div class="mb-3">
+                            <p class="text-sm text-gray-500 font-semibold mb-1">Clause in Contract:</p>
+                            <p class="text-gray-800 italic bg-gray-50 p-2 rounded border">"${finding.flagged_text}"</p>
+                        </div>
+                        <div>
+                            <p class="text-sm text-gray-500 font-semibold mb-1">AI Explanation:</p>
+                            <p class="text-gray-900 font-medium">${explanation}</p>
+                        </div>
+                    </div>
+                `;
+                resultsContainer.insertAdjacentHTML('beforeend', cardHTML);
+            });
+        }
+    </script>
+</body>
+</html>

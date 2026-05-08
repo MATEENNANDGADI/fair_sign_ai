@@ -1,6 +1,6 @@
 import os
 import json
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, render_template
 from werkzeug.utils import secure_filename
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -26,7 +26,6 @@ db = Chroma(persist_directory="./chroma_db", embedding_function=embeddings)
 llm = Ollama(model="qwen2.5:7b")
 
 # --- 3. Define the Universal Prompt ---
-# We demand strict JSON so your frontend JavaScript won't crash
 PROMPT_TEMPLATE = """
 You are an expert Indian Corporate Lawyer and Compliance Auditor.
 You are reviewing a chunk of a user's contract. 
@@ -50,7 +49,15 @@ If YES, you MUST output a JSON object with exactly these keys:
 Respond ONLY with valid JSON. Do not include markdown formatting or extra text.
 """
 
-# --- 4. The Main API Endpoint ---
+# --- 4. Define Routes ---
+
+# The UI Route
+@app.route('/')
+def home():
+    # This automatically looks inside the 'templates' folder for index.html
+    return render_template('index.html')
+
+# The API Route for the AI Scan
 @app.route('/audit', methods=['POST'])
 def audit_contract():
     if 'file' not in request.files:
@@ -77,9 +84,8 @@ def audit_contract():
         print(f"Auditing {len(user_chunks)} chunks from the uploaded contract...")
 
         # Loop through the user's contract and audit it
-        # (For testing, we will only do the first 3 chunks to save time. Remove the [:3] later!)
-        for i, chunk in enumerate(user_chunks[:3]):
-            print(f"Analyzing chunk {i+1}...")
+        for i, chunk in enumerate(user_chunks):
+            print(f"Analyzing chunk {i+1}/{len(user_chunks)}...")
             
             # 1. RAG SEARCH: Find the top 2 most relevant Indian Laws
             docs = db.similarity_search(chunk.page_content, k=2)
@@ -96,25 +102,30 @@ def audit_contract():
             
             # 4. Parse the JSON response
             try:
-                # Clean up the output in case the LLM added markdown block quotes
-                clean_json = response.strip().strip('```json').strip('```')
+                # Strip out markdown code blocks if the LLM adds them
+                clean_json = response.strip().strip('`').replace('json\n', '', 1).strip()
                 result = json.loads(clean_json)
+                
                 if result.get("flagged"):
                     final_report.append(result)
             except json.JSONDecodeError:
-                print(f"Failed to parse JSON on chunk {i+1}")
+                print(f"Failed to parse JSON on chunk {i+1}. Skipping.")
                 continue
 
         # Clean up the temp file
-        os.remove(filepath)
+        if os.path.exists(filepath):
+            os.remove(filepath)
         
         return jsonify({"status": "success", "findings": final_report})
 
     except Exception as e:
+        # Ensure cleanup happens even if there's a crash
+        if os.path.exists(filepath):
+            os.remove(filepath)
         return jsonify({"error": str(e)}), 500
 
 # --- 5. Start the Server ---
 if __name__ == '__main__':
     print("\n--- FAIR-SIGN AI SERVER IS RUNNING ---")
-    print("Ready to receive contracts for auditing!")
+    print("Open your browser and go to: http://127.0.0.1:5000")
     app.run(host='0.0.0.0', port=5000, debug=False)
