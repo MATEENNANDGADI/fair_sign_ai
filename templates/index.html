@@ -6,7 +6,6 @@
     <title>Fair-Sign Gen AI</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
-        /* Custom Toggle Switch CSS */
         .toggle-checkbox:checked {
             right: 0;
             border-color: #68D391;
@@ -35,16 +34,16 @@
         
         <div class="w-1/3 bg-white border-r border-gray-200 p-6 flex flex-col">
             <h2 class="text-lg font-semibold mb-4">Upload Document</h2>
-            <div class="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center hover:bg-gray-50 transition">
+            <div class="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center transition" id="drop-zone">
                 <input type="file" id="file-upload" class="hidden" accept=".pdf">
-                <label for="file-upload" class="cursor-pointer text-blue-600 font-medium">Click to upload a PDF Contract</label>
+                <label for="file-upload" class="cursor-pointer text-blue-600 font-medium block h-full w-full">Click or Drag PDF Here</label>
                 <p class="text-xs text-gray-500 mt-2" id="file-name">No file selected</p>
             </div>
             <button id="scan-btn" class="mt-4 w-full bg-gray-900 text-white py-2 rounded-lg font-medium hover:bg-gray-800 disabled:opacity-50">Start AI Audit</button>
             
             <div id="loading-spinner" class="hidden mt-6 text-center text-gray-600 text-sm">
-                <p>🤖 Cooking prompt... querying ChromaDB...</p>
-                <p>Analyzing chunks with Qwen 2.5 (This may take a minute)...</p>
+                <p>🤖 Searching ChromaDB Laws...</p>
+                <p>Analyzing text with Qwen 2.5 (This may take a minute)...</p>
             </div>
         </div>
 
@@ -60,62 +59,54 @@
         let currentResults = [];
         let isCounselMode = false;
 
-        // UI Elements
         const fileInput = document.getElementById('file-upload');
         const fileNameDisplay = document.getElementById('file-name');
         const scanBtn = document.getElementById('scan-btn');
         const toggle = document.getElementById('tone-toggle');
         const resultsContainer = document.getElementById('results-container');
         const loadingSpinner = document.getElementById('loading-spinner');
+        const dropZone = document.getElementById('drop-zone');
 
-        // --- Upgraded File Selection & Drag-and-Drop ---
-const dropZone = document.querySelector('.border-dashed');
+        // Drag and Drop Logic
+        fileInput.addEventListener('change', (e) => {
+            if(e.target.files.length > 0) {
+                fileNameDisplay.textContent = "📄 " + e.target.files[0].name;
+                fileNameDisplay.classList.replace('text-gray-500', 'text-green-600');
+                fileNameDisplay.classList.add('font-bold');
+            }
+        });
 
-// 1. Handle normal Click Uploads
-fileInput.addEventListener('change', (e) => {
-    if(e.target.files.length > 0) {
-        fileNameDisplay.textContent = "📄 " + e.target.files[0].name;
-        fileNameDisplay.classList.replace('text-gray-500', 'text-green-600');
-        fileNameDisplay.classList.add('font-bold');
-    }
-});
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('bg-blue-50', 'border-blue-400');
+        });
 
-// 2. Handle Drag Over (Make it highlight blue)
-dropZone.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    dropZone.classList.add('bg-blue-50', 'border-blue-400');
-});
+        dropZone.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('bg-blue-50', 'border-blue-400');
+        });
 
-// 3. Handle Drag Leave (Remove highlight)
-dropZone.addEventListener('dragleave', (e) => {
-    e.preventDefault();
-    dropZone.classList.remove('bg-blue-50', 'border-blue-400');
-});
-
-// 4. Handle the actual Drop
-dropZone.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dropZone.classList.remove('bg-blue-50', 'border-blue-400');
-    
-    if (e.dataTransfer.files.length > 0) {
-        // Manually assign the dropped file to the hidden HTML input
-        fileInput.files = e.dataTransfer.files;
-        // Update the UI text
-        fileNameDisplay.textContent = "📄 " + e.dataTransfer.files[0].name;
-        fileNameDisplay.classList.replace('text-gray-500', 'text-green-600');
-        fileNameDisplay.classList.add('font-bold');
-    }
-});
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('bg-blue-50', 'border-blue-400');
+            
+            if (e.dataTransfer.files.length > 0) {
+                fileInput.files = e.dataTransfer.files;
+                fileNameDisplay.textContent = "📄 " + e.dataTransfer.files[0].name;
+                fileNameDisplay.classList.replace('text-gray-500', 'text-green-600');
+                fileNameDisplay.classList.add('font-bold');
+            }
+        });
 
         // Toggle Listener
         toggle.addEventListener('change', (e) => {
             isCounselMode = e.target.checked;
             document.getElementById('citizen-label').classList.toggle('text-gray-400');
             document.getElementById('counsel-label').classList.toggle('text-gray-400');
-            renderResults(); // Re-render instantly without reloading!
+            renderResults(); 
         });
 
-        // Start Scan
+        // Scan Logic
         scanBtn.addEventListener('click', async () => {
             const file = fileInput.files[0];
             if (!file) return alert("Please select a PDF first.");
@@ -123,13 +114,11 @@ dropZone.addEventListener('drop', (e) => {
             const formData = new FormData();
             formData.append("file", file);
 
-            // UI Loading state
             scanBtn.disabled = true;
             loadingSpinner.classList.remove('hidden');
             resultsContainer.innerHTML = '';
 
             try {
-                // Send to Flask API
                 const response = await fetch('/audit', {
                     method: 'POST',
                     body: formData
@@ -160,17 +149,18 @@ dropZone.addEventListener('drop', (e) => {
                 return;
             }
 
-            currentResults.forEach((finding, index) => {
-                // Pick the right explanation based on the toggle
+            currentResults.forEach((finding) => {
                 const explanation = isCounselMode ? finding.counsel_mode : finding.citizen_mode;
-                
-                // Color code severity
                 const severityColor = finding.severity.toLowerCase() === 'high' ? 'bg-red-100 border-red-500 text-red-800' : 'bg-yellow-100 border-yellow-500 text-yellow-800';
+
+                // Added fallback in case the AI misses the violated_rule key
+                const violationTag = finding.violated_rule ? `<span class="bg-gray-100 text-gray-800 text-xs px-2 py-1 rounded border border-gray-300 font-mono">⚖️ ${finding.violated_rule}</span>` : '';
 
                 const cardHTML = `
                     <div class="border-l-4 p-4 rounded shadow-sm ${severityColor} bg-white">
                         <div class="flex justify-between items-start mb-2">
                             <span class="font-bold text-sm uppercase tracking-wide">Severity: ${finding.severity}</span>
+                            ${violationTag}
                         </div>
                         <div class="mb-3">
                             <p class="text-sm text-gray-500 font-semibold mb-1">Clause in Contract:</p>
