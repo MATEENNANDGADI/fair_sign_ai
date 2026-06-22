@@ -1,5 +1,9 @@
 import os
+import sys
 import json
+import subprocess
+import threading
+import gc
 from flask import Flask, request, jsonify, render_template
 from werkzeug.utils import secure_filename
 from langchain_community.document_loaders import PyPDFLoader
@@ -8,19 +12,29 @@ from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import Chroma
 from langchain_community.llms import Ollama
 
-# --- 1. Initialize Flask ---
 app = Flask(__name__)
 app.config['UPLOAD_FOLDER'] = './temp_uploads'
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
-# --- 2. Load the AI Engine and Database ---
-print("Waking up the AI and connecting to the Legal Database...")
-
+# --- Global Variables ---
+is_building = False
 embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-db = Chroma(persist_directory="./chroma_db", embedding_function=embeddings)
-llm = Ollama(model="qwen2.5:7b")
+llm = Ollama(model="qwen2.5:3b")
+db = None
 
-# --- 3. Define the Precise & Aggressive Prompt ---
+def load_database():
+    """Loads or reloads the Chroma database."""
+    global db
+    if os.path.exists("./chroma_db"):
+        db = Chroma(persist_directory="./chroma_db", embedding_function=embeddings)
+        print("[INFO] Successfully connected to ChromaDB.")
+    else:
+        print("[WARNING] No database found! Please trigger a build.")
+
+# Load DB on startup
+print("Waking up the AI...")
+load_database()
+
 PROMPT_TEMPLATE = """
 You are a PARANOID, AGGRESSIVE Indian Consumer Rights Lawyer. Your sole job is to protect the user from predatory corporations.
 You are reviewing a chunk of an employment/business contract. 
@@ -46,20 +60,72 @@ If there is EVEN A SLIGHTLY unfair or predatory clause, you MUST output a JSON o
 Respond ONLY with valid JSON. Do not write anything else.
 """
 
-# --- 4. Define Routes ---
+# --- Background Builder Task ---
+def run_builder_script():
+    global db, is_building
+    is_building = True
+    
+    print("\n--- INITIATING AUTOMATED RAG BUILD ---")
+    
+    # 1. Release the Windows file lock on the SQLite database
+    if db is not None:
+        del db
+        db = None
+        gc.collect() # Force Python to clear memory so Windows releases the file
+        print("[INFO] Database lock released.")
+
+    # 2. Trigger the terminal script using sys.executable to stay inside the (venv)
+    print("[INFO] Triggering rag_builder.py... Look at this terminal for progress!")
+    try:
+        # sys.executable forces Windows to use the virtual environment's Python!
+        subprocess.run([sys.executable, "rag_builder.py"], check=True)
+        print("[INFO] rag_builder.py finished successfully.")
+    except subprocess.CalledProcessError as e:
+        print(f"[ERROR] The builder script failed: {e}")
+    
+    # 3. Reconnect the AI to the newly cooked database
+    print("[INFO] Reconnecting AI to the new database...")
+    load_database()
+    
+    print("--- AUTOMATED RAG BUILD COMPLETE ---\n")
+    is_building = False
+
+# --- Routes ---
 @app.route('/')
 def home():
     return render_template('index.html')
 
+# Endpoint to trigger the terminal script
+@app.route('/api/trigger_build', methods=['POST'])
+def trigger_build():
+    global is_building
+    if is_building:
+        return jsonify({"status": "error", "message": "Already building!"}), 400
+    
+    # Start the build process in the background
+    thread = threading.Thread(target=run_builder_script)
+    thread.start()
+    return jsonify({"status": "success"})
+
+# Endpoint for the UI to check if the terminal is done
+@app.route('/api/build_status', methods=['GET'])
+def build_status():
+    global is_building
+    return jsonify({"is_building": is_building})
+
 @app.route('/audit', methods=['POST'])
 def audit_contract():
-    if 'file' not in request.files:
-        return jsonify({"error": "No file uploaded"}), 400
-        
-    file = request.files['file']
-    if file.filename == '':
+    global is_building
+    if is_building:
+        return jsonify({"error": "The database is currently being updated. Please wait a moment!"}), 503
+
+    if db is None:
+        return jsonify({"error": "No database found. Please sync the database first."}), 400
+
+    if 'file' not in request.files or request.files['file'].filename == '':
         return jsonify({"error": "No file selected"}), 400
 
+    file = request.files['file']
     filename = secure_filename(file.filename)
     filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
     file.save(filepath)
@@ -71,35 +137,21 @@ def audit_contract():
         user_chunks = text_splitter.split_documents(user_pages)
         
         final_report = []
-
-        print(f"Auditing {len(user_chunks)} chunks from the uploaded contract...")
+        print(f"Auditing {len(user_chunks)} chunks...")
 
         for i, chunk in enumerate(user_chunks):
-            print(f"Analyzing chunk {i+1}/{len(user_chunks)}...")
-            
-            # Find the top 5 most relevant Indian Laws
             docs = db.similarity_search(chunk.page_content, k=5)
             retrieved_law = "\n".join([doc.page_content for doc in docs])
             
-            # Debugger: See what the AI is reading in the terminal
-            print(f"\n[DEBUG] AI is reading this law for chunk {i+1}:")
-            print(retrieved_law[:200] + "...\n")
-            
-            prompt = PROMPT_TEMPLATE.format(
-                user_text=chunk.page_content, 
-                retrieved_law=retrieved_law
-            )
-            
+            prompt = PROMPT_TEMPLATE.format(user_text=chunk.page_content, retrieved_law=retrieved_law)
             response = llm.invoke(prompt)
             
             try:
                 clean_json = response.strip().strip('`').replace('json\n', '', 1).strip()
                 result = json.loads(clean_json)
-                
                 if result.get("flagged"):
                     final_report.append(result)
             except json.JSONDecodeError:
-                print(f"Failed to parse JSON on chunk {i+1}. Skipping.")
                 continue
 
         if os.path.exists(filepath):
@@ -112,7 +164,6 @@ def audit_contract():
             os.remove(filepath)
         return jsonify({"error": str(e)}), 500
 
-# --- 5. Start the Server ---
 if __name__ == '__main__':
     print("\n--- FAIR-SIGN AI SERVER IS RUNNING ---")
     print("Open your browser and go to: http://127.0.0.1:5000")
